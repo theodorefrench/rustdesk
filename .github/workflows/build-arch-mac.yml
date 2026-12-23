@@ -20,7 +20,7 @@ env:
   VCPKG_BINARY_SOURCES: "clear;x-gha,readwrite"
   VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
   VCPKG_CMAKE_VERSION: "4.3.0"
-  VERSION: "1.5.1"
+  VERSION: "1.5.5"
   UPLOAD_ARTIFACT: "true"
 
 jobs:
@@ -29,7 +29,7 @@ jobs:
 
   build-for-macOS:
     needs: [generate-bridge]
-    runs-on: macos-14
+    runs-on: macos-26
     steps:
       - name: Export GitHub Actions cache environment variables
         uses: actions/github-script@d7906e4ad0b1822421a7e6a35d5ca353c962f410 # v6
@@ -41,6 +41,7 @@ jobs:
       - name: Checkout source code
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
+          persist-credentials: false
           submodules: recursive
 
       - name: Maximize build space
@@ -51,8 +52,23 @@ jobs:
 
       - name: Install dependencies
         run: |
-          brew install nasm yasm ninja create-dmg gnu-sed
+          brew install create-dmg gnu-sed
+          if ! command -v pkg-config &>/dev/null; then
+            brew install pkg-config
+          fi
           echo "$(brew --prefix gnu-sed)/libexec/gnubin" >> "$GITHUB_PATH"
+
+      - name: Install NASM
+        run: |
+          # Install NASM 2.16.x from official release.
+          # Do NOT use `brew install nasm` which installs NASM 3.x.
+          # NASM 3.x is a complete rewrite with incompatible CLI options and removed features.
+          # aom and other multimedia libraries require NASM 2.x for x86/x86_64 assembly.
+          wget https://www.nasm.us/pub/nasm/releasebuilds/2.16.03/macosx/nasm-2.16.03-macosx.zip
+          echo "0d29bcd8a5fc617333f4549c7c1f93d1866a4a0915c40359e0a8585bb1a5aa75  nasm-2.16.03-macosx.zip" | shasum -a 256 -c -
+          unzip nasm-2.16.03-macosx.zip
+          sudo cp nasm-2.16.03/nasm /usr/local/bin/nasm
+          nasm --version
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
@@ -79,6 +95,10 @@ jobs:
       - name: Patch RustDesk sources for Flutter 3.44
         run: bash .github/patches/apply_flutter_3.44_source_patches.sh
 
+      - name: Get Flutter packages (lockfile enforced)
+        working-directory: flutter
+        run: flutter pub get --enforce-lockfile
+
       - name: Restore bridge files
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
@@ -91,7 +111,15 @@ jobs:
           vcpkgGitCommitId: ${{ env.VCPKG_COMMIT_ID }}
           doNotCache: false
 
+      - name: Restore vcpkg binary cache
+        id: vcpkg-cache
+        uses: ./.github/actions/vcpkg-cache-restore
+        with:
+          name: aarch64-apple-darwin
+
       - name: Install vcpkg dependencies
+        env:
+          VCPKG_BINARY_SOURCES: ${{ steps.vcpkg-cache.outputs.binary-sources || 'clear' }}
         run: |
           if ! $VCPKG_ROOT/vcpkg \
             install \
@@ -105,6 +133,12 @@ jobs:
             done
             exit 1
           fi
+
+      - name: Save vcpkg binary cache
+        if: github.ref == 'refs/heads/master'
+        uses: ./.github/actions/vcpkg-cache-save
+        with:
+          name: aarch64-apple-darwin
 
       - name: Build rustdesk
         run: |
@@ -151,6 +185,7 @@ jobs:
       - name: Checkout source code
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
+          persist-credentials: false
           submodules: recursive
 
       - name: Set Swap Space

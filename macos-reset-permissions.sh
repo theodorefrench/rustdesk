@@ -37,8 +37,19 @@ if [[ -n "$INPUT_ARG" && "$INPUT_ARG" == *.dmg && -f "$INPUT_ARG" ]]; then
 elif [[ -n "$INPUT_ARG" && "$INPUT_ARG" == *.app && -d "$INPUT_ARG" ]]; then
   APP_PATH="$INPUT_ARG"
 else
-  LATEST_DMG="$(ls -t "$HOME"/Downloads/[rR]ust[dD]esk*.dmg 2>/dev/null | head -n 1 || true)"
-  if [[ -n "$LATEST_DMG" && -f "$LATEST_DMG" ]]; then
+  shopt -s nullglob
+  LATEST_DMG=""
+  LATEST_MTIME=0
+  for candidate in "$HOME"/Downloads/[rR]ust[dD]esk*.dmg; do
+    [[ -f "$candidate" ]] || continue
+    mtime="$(stat -f '%m' "$candidate" 2>/dev/null || echo 0)"
+    if (( mtime >= LATEST_MTIME )); then
+      LATEST_MTIME="$mtime"
+      LATEST_DMG="$candidate"
+    fi
+  done
+  shopt -u nullglob
+  if [[ -n "$LATEST_DMG" ]]; then
     DMG_PATH="$LATEST_DMG"
   fi
 fi
@@ -58,7 +69,6 @@ sudo killall -9 RustDesk 2>/dev/null || true
 if [[ -n "$DMG_PATH" ]]; then
   echo "==> 3. Installiere RustDesk aus DMG: $DMG_PATH"
   sudo xattr -rd com.apple.quarantine "$DMG_PATH" 2>/dev/null || true
-  sudo xattr -cr "$DMG_PATH" 2>/dev/null || true
 
   MOUNT_DIR="$(mktemp -d /tmp/rustdesk_dmg.XXXXXX)"
   cleanup_dmg() {
@@ -95,10 +105,18 @@ echo "==> 4. Entferne Gatekeeper-Quarantäne & mache $APP_PATH vertrauenswürdig
 sudo chown -R root:wheel "$APP_PATH"
 sudo chmod -R go-w "$APP_PATH"
 sudo xattr -rd com.apple.quarantine "$APP_PATH" 2>/dev/null || true
-sudo xattr -cr "$APP_PATH" 2>/dev/null || true
 
 echo "==> 5. Erneuere konsistente Ad-hoc-Signatur für App und eingebettete Binaries..."
-sudo codesign --force --deep --sign - "$APP_PATH"
+ENT_FILE="$(mktemp /tmp/rustdesk_entitlements.XXXXXX)"
+trap 'rm -f "$ENT_FILE"' EXIT
+codesign -d --entitlements :- "$APP_PATH" > "$ENT_FILE" 2>/dev/null || true
+if [[ -s "$ENT_FILE" ]] && grep -q '<plist' "$ENT_FILE"; then
+  sudo codesign --force --deep --entitlements "$ENT_FILE" --sign - "$APP_PATH"
+else
+  sudo codesign --force --deep --sign - "$APP_PATH"
+fi
+rm -f "$ENT_FILE"
+trap - EXIT
 
 echo "==> 6. Setze macOS TCC-Berechtigungen (Bedienungshilfen, Bildschirmaufnahme, Eingabeüberwachung) zurück..."
 for bid in "${BUNDLE_IDS[@]}"; do
