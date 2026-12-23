@@ -113,6 +113,7 @@ pub struct Enigo {
     event_source: Option<CGEventSource>,
     double_click_interval: u32,
     last_click_time: Option<std::time::Instant>,
+    last_click_button: Option<MouseButton>,
     last_click_x: i32,
     last_click_y: i32,
     multiple_click: i64,
@@ -215,6 +216,7 @@ impl Default for Enigo {
             multiple_click: 1,
             mouse_event_number: 0,
             last_click_time: None,
+            last_click_button: None,
             last_click_x: 0,
             last_click_y: 0,
             ignore_flags: false,
@@ -241,8 +243,7 @@ impl MouseControllable for Enigo {
 
     fn mouse_move_relative(&mut self, x: i32, y: i32) {
         let (display_width, display_height) = Self::main_display_size();
-        let (current_x, y_inv) = Self::mouse_location_raw_coords();
-        let current_y = (display_height as i32) - y_inv;
+        let (current_x, current_y) = Self::mouse_location();
         // Use saturating arithmetic to prevent overflow/wraparound
         let mut new_x = current_x.saturating_add(x);
         let mut new_y = current_y.saturating_add(y);
@@ -287,22 +288,22 @@ impl MouseControllable for Enigo {
     }
 
     fn mouse_down(&mut self, button: MouseButton) -> crate::ResultType {
-        let (current_x, current_y) = Self::mouse_location();
-        self.mouse_down_at(button, current_x, current_y)
-    }
-
-    fn mouse_down_at(&mut self, button: MouseButton, x: i32, y: i32) -> crate::ResultType {
+        let (x, y) = Self::mouse_location();
         let now = std::time::Instant::now();
         let dist_sq = (x as i64 - self.last_click_x as i64).pow(2)
             + (y as i64 - self.last_click_y as i64).pow(2);
         if let Some(t) = self.last_click_time {
-            if t.elapsed().as_millis() as u32 <= self.double_click_interval && dist_sq <= 25 {
+            if self.last_click_button == Some(button)
+                && t.elapsed().as_millis() as u32 <= self.double_click_interval
+                && dist_sq <= 25
+            {
                 self.multiple_click += 1;
             } else {
                 self.multiple_click = 1;
             }
         }
         self.last_click_time = Some(now);
+        self.last_click_button = Some(button);
         self.last_click_x = x;
         self.last_click_y = y;
         let (button, event_type, btn_value) = match button {
@@ -336,12 +337,10 @@ impl MouseControllable for Enigo {
                     EventField::MOUSE_EVENT_NUMBER,
                     self.mouse_event_number,
                 );
-                if self.multiple_click > 1 {
-                    event.set_integer_value_field(
-                        EventField::MOUSE_EVENT_CLICK_STATE,
-                        self.multiple_click,
-                    );
-                }
+                event.set_integer_value_field(
+                    EventField::MOUSE_EVENT_CLICK_STATE,
+                    self.multiple_click,
+                );
                 if let Some(v) = btn_value {
                     event.set_integer_value_field(EventField::MOUSE_EVENT_BUTTON_NUMBER, v);
                 }
@@ -352,11 +351,7 @@ impl MouseControllable for Enigo {
     }
 
     fn mouse_up(&mut self, button: MouseButton) {
-        let (current_x, current_y) = Self::mouse_location();
-        self.mouse_up_at(button, current_x, current_y);
-    }
-
-    fn mouse_up_at(&mut self, button: MouseButton, x: i32, y: i32) {
+        let (x, y) = Self::mouse_location();
         let (button, event_type, btn_value) = match button {
             MouseButton::Left => (CGMouseButton::Left, CGEventType::LeftMouseUp, None),
             MouseButton::Middle => (CGMouseButton::Center, CGEventType::OtherMouseUp, None),
@@ -838,39 +833,36 @@ impl Enigo {
 
     #[inline]
     fn mouse_scroll_impl(&mut self, length: i32, is_track_pad: bool, is_horizontal: bool) {
-        let mut scroll_direction = -1; // 1 left -1 right;
-        let mut length = length;
-
-        if length < 0 {
-            length *= -1;
-            scroll_direction *= -1;
+        if length == 0 {
+            return;
         }
+        let delta = length.saturating_neg();
 
         if let Some(src) = self.event_source.as_ref() {
-            for _ in 0..length {
-                unsafe {
-                    let units = if is_track_pad {
-                        ScrollUnit::Pixel
-                    } else {
-                        ScrollUnit::Line
-                    };
-                    let mouse_ev = if is_horizontal {
-                        CGEventCreateScrollWheelEvent(
-                            &src,
-                            units,
-                            2, // CGWheelCount 1 = y 2 = xy 3 = xyz
-                            0,
-                            scroll_direction,
-                        )
-                    } else {
-                        CGEventCreateScrollWheelEvent(
-                            &src,
-                            units,
-                            1, // CGWheelCount 1 = y 2 = xy 3 = xyz
-                            scroll_direction,
-                        )
-                    };
+            unsafe {
+                let units = if is_track_pad {
+                    ScrollUnit::Pixel
+                } else {
+                    ScrollUnit::Line
+                };
+                let mouse_ev = if is_horizontal {
+                    CGEventCreateScrollWheelEvent(
+                        &src,
+                        units,
+                        2, // CGWheelCount 1 = y 2 = xy 3 = xyz
+                        0,
+                        delta,
+                    )
+                } else {
+                    CGEventCreateScrollWheelEvent(
+                        &src,
+                        units,
+                        1, // CGWheelCount 1 = y 2 = xy 3 = xyz
+                        delta,
+                    )
+                };
 
+                if !mouse_ev.is_null() {
                     CGEventPost(CGEventTapLocation::HID, mouse_ev);
                     CFRelease(mouse_ev as *const std::ffi::c_void);
                 }

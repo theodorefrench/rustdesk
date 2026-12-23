@@ -1499,7 +1499,7 @@ pub fn handle_mouse_simulation_(evt: &MouseEvent, conn: i32) {
         en.key_up(key.clone());
     }
     #[cfg(target_os = "macos")]
-    if evt_type == MOUSE_TYPE_UP || evt.modifiers.is_empty() {
+    if evt_type == MOUSE_TYPE_UP {
         en.reset_flag();
     }
 }
